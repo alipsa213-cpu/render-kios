@@ -1,18 +1,26 @@
-name: Render Blender Cycles Paralel
+name: Render Blender Paralel (EEVEE Next / Cycles)
 
 on:
   workflow_dispatch:
     inputs:
       blend_file_id:
-        description: 'ID file .blend di Google Drive (akses: Siapa saja yang memiliki link)'
+        description: 'Link atau ID file .blend di Google Drive (akses: Siapa saja yang memiliki link)'
         required: true
         type: string
       audio_file_id:
-        description: 'ID file .mp3 final di Google Drive'
+        description: 'Link atau ID file .mp3 final di Google Drive'
         required: true
         type: string
+      render_engine:
+        description: 'Pilih Render Engine'
+        required: true
+        default: 'BLENDER_EEVEE_NEXT'
+        type: choice
+        options:
+          - BLENDER_EEVEE_NEXT
+          - CYCLES
       total_frames:
-        description: 'Total frame (misal 5048 untuk 168 detik 30fps)'
+        description: 'Total frame (5048 untuk 168 detik 30fps)'
         required: true
         default: '5048'
         type: string
@@ -30,17 +38,25 @@ jobs:
       matrix:
         part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
-      - name: Install Blender 4.2 & gdown
+      - name: Install Blender 4.2, Xvfb & gdown
         run: |
-          sudo apt-get update && sudo apt-get install -y wget xz-utils libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1
-          pip install gdown
+          sudo apt-get update && sudo apt-get install -y \
+            wget xz-utils xvfb \
+            libegl1 libgbm1 libgl1 libgl1-mesa-dri libglu1-mesa \
+            libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6
+          python3 -m pip install --break-system-packages gdown
           wget -q https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz
           tar -xf blender-4.2.3-linux-x64.tar.xz
           sudo mv blender-4.2.3-linux-x64 /opt/blender
 
       - name: Download .blend dari Google Drive
         run: |
-          gdown --id "${{ inputs.blend_file_id }}" -O scene.blend
+          INPUT="${{ inputs.blend_file_id }}"
+          if [[ "$INPUT" == http* ]]; then
+            gdown --fuzzy "$INPUT" -O scene.blend
+          else
+            gdown "https://drive.google.com/uc?id=$INPUT" -O scene.blend
+          fi
 
       - name: Render Bagian ${{ matrix.part }} dari 10
         run: |
@@ -51,8 +67,16 @@ jobs:
           START=$(( (PART - 1) * CHUNK + 1 ))
           END=$(( PART * CHUNK ))
           if [ $END -gt $TOTAL ]; then END=$TOTAL; fi
-          echo "Rendering frame $START sampai $END..."
-          /opt/blender/blender -b scene.blend -o frames/frame_####.png -E CYCLES -s $START -e $END -a
+          echo "Rendering frame $START sampai $END pakai ${{ inputs.render_engine }}..."
+
+          if [ "${{ inputs.render_engine }}" = "BLENDER_EEVEE_NEXT" ]; then
+            LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x720x24" \
+              /opt/blender/blender -b scene.blend -o frames/frame_#####.png \
+              -E BLENDER_EEVEE_NEXT -s $START -e $END -a
+          else
+            /opt/blender/blender -b scene.blend -o frames/frame_#####.png \
+              -E CYCLES -s $START -e $END -a
+          fi
 
       - name: Simpan Frame Bagian ${{ matrix.part }}
         uses: actions/upload-artifact@v4
@@ -68,7 +92,7 @@ jobs:
       - name: Install FFmpeg & gdown
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install gdown
+          python3 -m pip install --break-system-packages gdown
 
       - name: Download Semua Frame
         uses: actions/download-artifact@v4
@@ -78,11 +102,16 @@ jobs:
 
       - name: Download Audio Final
         run: |
-          gdown --id "${{ inputs.audio_file_id }}" -O audio.mp3
+          INPUT="${{ inputs.audio_file_id }}"
+          if [[ "$INPUT" == http* ]]; then
+            gdown --fuzzy "$INPUT" -O audio.mp3
+          else
+            gdown "https://drive.google.com/uc?id=$INPUT" -O audio.mp3
+          fi
 
       - name: Gabung Jadi MP4
         run: |
-          ffmpeg -framerate ${{ inputs.fps }} -i all_frames/frame_%04d.png \
+          ffmpeg -framerate ${{ inputs.fps }} -i all_frames/frame_%05d.png \
             -i audio.mp3 \
             -c:v libx264 -preset medium -crf 19 -pix_fmt yuv420p \
             -c:a aac -b:a 192k -shortest -movflags +faststart \
